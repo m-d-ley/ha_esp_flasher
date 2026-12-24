@@ -1,0 +1,22 @@
+name: ESP Flasher
+version: "0.1.0"
+slug: esp_flasher
+description: Firmware-Binaries per Webinterface hochladen und ESP32/ESP8266-Mikrocontroller flashen
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:chip
+panel_title: ESP Flasher
+panel_admin: true
+uart: true
+usb: true
+options:
+  default_baud: 460800
+schema:
+  default_baud: int
