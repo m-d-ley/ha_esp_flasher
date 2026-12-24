@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP Flasher</title>
+<style>
+:root{--bg:#111318;--card:#1c1f26;--fg:#e6e8ee;--muted:#8b93a7;--accent:#03a9f4;--ok:#4caf50;--err:#f44336;--border:#2c3140}
+@media (prefers-color-scheme: light){:root{--bg:#f4f5f8;--card:#fff;--fg:#1d2330;--muted:#5d6577;--border:#dfe3ec}}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:960px;margin:0 auto;padding:24px 16px;display:grid;gap:16px}
+h1{font-size:1.5rem;margin:0}
+h2{font-size:1.05rem;margin:0 0 12px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+select,input[type=text]{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:inherit;max-width:100%}
+input.offset{width:130px;font-family:ui-monospace,monospace}
+button{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 14px;font:inherit;cursor:pointer}
+button.secondary{background:transparent;color:var(--fg);border:1px solid var(--border)}
+button.danger{background:transparent;color:var(--err);border:1px solid var(--err)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.drop{border:2px dashed var(--border);border-radius:12px;padding:24px;text-align:center;color:var(--muted)}
+.drop.over{border-color:var(--accent);color:var(--fg)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--border);font-size:.92rem;vertical-align:middle}
+td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.bar{height:10px;background:var(--border);border-radius:99px;overflow:hidden;margin-top:12px}
+.bar>div{height:100%;width:0;background:var(--accent);transition:width .3s}
+.bar.ok>div{background:var(--ok)}
+.bar.err>div{background:var(--err)}
+pre{background:#0b0d11;color:#cfd6e4;border-radius:8px;padding:12px;height:240px;overflow:auto;font-size:.8rem;margin:12px 0 0;white-space:pre-wrap;word-break:break-all}
+.muted{color:var(--muted);font-size:.9rem}
+.status{font-weight:600;min-height:1.4em}
+.status.ok{color:var(--ok)}
+.status.err{color:var(--err)}
+.hidden{display:none}
+@media (prefers-reduced-motion: reduce){.bar>div{transition:none}}
+</style>
+</head>
+<body>
+<main>
+  <h1>ESP Flasher</h1>
+
+  <section class="card" aria-labelledby="h-device">
+    <h2 id="h-device">1. Gerät</h2>
+    <div class="row">
+      <label for="port" class="muted">Port</label>
+      <select id="port" style="min-width:260px"></select>
+      <button id="refresh" class="secondary" type="button">Aktualisieren</button>
+      <button id="detect" class="secondary" type="button">Chip erkennen</button>
+      <label for="baud" class="muted">Baudrate</label>
+      <select id="baud">
+        <option value="115200">115200</option>
+        <option value="230400">230400</option>
+        <option value="460800" selected>460800</option>
+        <option value="921600">921600</option>
+      </select>
+    </div>
+    <p id="chip" class="muted" aria-live="polite"></p>
+  </section>
+
+  <section class="card" aria-labelledby="h-upload">
+    <h2 id="h-upload">2. Firmware hochladen</h2>
+    <div class="drop" id="drop">
+      Dateien (.bin) hierher ziehen oder
+      <button id="pick" class="secondary" type="button">Dateien auswählen</button>
+      <input id="file" type="file" accept=".bin" multiple class="hidden">
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="h-fw">
+    <h2 id="h-fw">3. Firmware auswählen und flashen</h2>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col"><span class="hidden">Auswahl</span></th>
+          <th scope="col">Datei</th>
+          <th scope="col">Größe</th>
+          <th scope="col">Flash-Offset</th>
+          <th scope="col"><span class="hidden">Aktion</span></th>
+        </tr>
+      </thead>
+      <tbody id="fw"></tbody>
+    </table>
+    <p class="muted">Offsets werden anhand des Dateinamens vorgeschlagen (ESP32: bootloader 0x1000, partitions 0x8000, App 0x10000; ESP32-S3/C3/C6: Bootloader 0x0). Bei einem Gesamt-Image (z. B. "merged" oder "factory") bitte 0x0 eintragen.</p>
+    <div class="row">
+      <label class="row"><input id="erase" type="checkbox"> Vorher komplett löschen</label>
+      <button id="flash" type="button">Flashen</button>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="h-log">
+    <h2 id="h-log">4. Fortschritt</h2>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <div class="bar" id="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div></div>
+    <pre id="log" aria-label="Protokoll"></pre>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+let firmware = [];   // { name, size, offset, selected, touched }
+let chip = "";
+let pollTimer = null;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  let data = {};
+  try { data = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+  return data;
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const hex = n => "0x" + Number(n).toString(16).toUpperCase();
+const fmtSize = b => b >= 1048576 ? (b / 1048576).toFixed(2) + " MB" : (b / 1024).toFixed(1) + " KB";
+
+function setStatus(text, cls = "") {
+  const el = $("#status");
+  el.textContent = text;
+  el.className = "status " + cls;
+}
+function setProgress(p, cls = "") {
+  const bar = $("#bar");
+  bar.className = "bar " + cls;
+  bar.firstElementChild.style.width = Math.round(p * 100) + "%";
+  bar.setAttribute("aria-valuenow", Math.round(p * 100));
+}
+function setBusy(b) {
+  $("#flash").disabled = b;
+  $("#detect").disabled = b;
+  $("#refresh").disabled = b;
+}
+
+function guessOffset(name) {
+  const n = name.toLowerCase();
+  if (/merged|factory|full/.test(n)) return 0;
+  if (n.includes("bootloader")) {
+    // Klassischer ESP32 nutzt 0x1000, neuere Chips (S3, C3, C6, ...) 0x0
+    if (!chip) return 0x1000;
+    return /^ESP32(\s|\(|$)/.test(chip) ? 0x1000 : 0x0;
+  }
+  if (n.includes("partition")) return 0x8000;
+  if (n.includes("boot_app0")) return 0xE000;
+  return 0x10000;
+}
+
+async function loadPorts() {
+  const sel = $("#port");
+  const prev = sel.value;
+  try {
+    const ports = await api("api/ports");
+    sel.innerHTML = "";
+    if (!ports.length) sel.add(new Option("Kein Serial-Gerät gefunden", ""));
+    for (const p of ports) {
+      sel.add(new Option(p.device + (p.description ? " – " + p.description : ""), p.device));
+    }
+    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+  } catch (e) {
+    setStatus("Ports konnten nicht geladen werden: " + e.message, "err");
+  }
+}
+
+async function detectChip() {
+  const port = $("#port").value;
+  if (!port) return setStatus("Bitte zuerst ein Gerät wählen", "err");
+  chip = "";
+  $("#chip").textContent = "Erkenne Chip …";
+  try {
+    const r = await api("api/detect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port, baud: +$("#baud").value }),
+    });
+    chip = r.chip;
+    $("#chip").textContent = "Erkannter Chip: " + r.chip;
+    firmware.forEach(f => { if (!f.touched) f.offset = guessOffset(f.name); });
+    renderFw();
+    setStatus("Chip erkannt", "ok");
+  } catch (e) {
+    $("#chip").textContent = "";
+    setStatus("Erkennung fehlgeschlagen: " + e.message, "err");
+  }
+}
+
+async function loadFw() {
+  try {
+    const list = await api("api/firmware");
+    const old = new Map(firmware.map(f => [f.name, f]));
+    firmware = list.map(f => {
+      const o = old.get(f.name);
+      return {
+        name: f.name,
+        size: f.size,
+        selected: o ? o.selected : true,
+        touched: o ? o.touched : false,
+        offset: o ? o.offset : guessOffset(f.name),
+      };
+    });
+    renderFw();
+  } catch (e) {
+    setStatus("Firmware-Liste konnte nicht geladen werden: " + e.message, "err");
+  }
+}
+
+function renderFw() {
+  const tb = $("#fw");
+  tb.innerHTML = "";
+  if (!firmware.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="muted">Noch keine Firmware hochgeladen.</td></tr>';
+    return;
+  }
+  firmware.forEach(f => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><input type="checkbox" ${f.selected ? "checked" : ""} aria-label="${esc(f.name)} auswählen"></td>
+      <td>${esc(f.name)}</td>
+      <td class="num">${fmtSize(f.size)}</td>
+      <td><input class="offset" type="text" value="${hex(f.offset)}" aria-label="Flash-Offset für ${esc(f.name)}"></td>
+      <td><button class="danger" type="button" aria-label="${esc(f.name)} löschen">Löschen</button></td>`;
+    const [cb, , , off, del] = tr.children;
+    cb.firstElementChild.addEventListener("change", e => { f.selected = e.target.checked; });
+    off.firstElementChild.addEventListener("change", e => {
+      const v = e.target.value.trim();
+      const n = /^0x/i.test(v) ? parseInt(v, 16) : parseInt(v, 10);
+      if (Number.isNaN(n) || n < 0 || n >= 0x1000000) {
+        setStatus(`Ungültiger Offset für ${f.name}`, "err");
+        e.target.value = hex(f.offset);
+        return;
+      }
+      f.offset = n;
+      f.touched = true;
+      e.target.value = hex(n);
+    });
+    del.firstElementChild.addEventListener("click", async () => {
+      if (!confirm(`"${f.name}" wirklich löschen?`)) return;
+      try {
+        await api("api/firmware/" + encodeURIComponent(f.name), { method: "DELETE" });
+        setStatus(`${f.name} gelöscht`, "ok");
+        await loadFw();
+      } catch (err) {
+        setStatus("Löschen fehlgeschlagen: " + err.message, "err");
+      }
+    });
+    tb.appendChild(tr);
+  });
+}
+
+async function upload(files) {
+  const list = [...files].filter(f => f.name.toLowerCase().endsWith(".bin"));
+  if (!list.length) return setStatus("Nur .bin-Dateien sind erlaubt", "err");
+  const fd = new FormData();
+  list.forEach(f => fd.append("file", f));
+  try {
+    await api("api/firmware", { method: "POST", body: fd });
+    setStatus(`${list.length} Datei(en) hochgeladen`, "ok");
+    await loadFw();
+  } catch (e) {
+    setStatus("Upload fehlgeschlagen: " + e.message, "err");
+  }
+}
+
+function finish() {
+  clearInterval(pollTimer);
+  setBusy(false);
+}
+
+function track(id) {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    try {
+      const j = await api("api/jobs/" + id);
+      const log = $("#log");
+      log.textContent = j.log.join("\n");
+      log.scrollTop = log.scrollHeight;
+      if (j.state === "success") {
+        finish();
+        setProgress(1, "ok");
+        setStatus("Flashen erfolgreich – das Gerät wurde neu gestartet.", "ok");
+      } else if (j.state === "error") {
+        finish();
+        setProgress(j.progress, "err");
+        setStatus("Fehler: " + (j.error || "unbekannt"), "err");
+      } else {
+        setProgress(j.progress);
+        setStatus(`Flashe … ${Math.round(j.progress * 100)} %`);
+      }
+    } catch (e) {
+      finish();
+      setStatus("Verbindung verloren: " + e.message, "err");
+    }
+  }, 800);
+}
+
+async function flash() {
+  const port = $("#port").value;
+  if (!port) return setStatus("Bitte ein Gerät wählen", "err");
+  const files = firmware.filter(f => f.selected).map(f => ({ name: f.name, offset: f.offset }));
+  if (!files.length) return setStatus("Keine Firmware ausgewählt", "err");
+  if (!confirm(`Auf ${port} flashen? ${files.length} Datei(en) werden geschrieben.`)) return;
+
+  setBusy(true);
+  $("#log").textContent = "";
+  setProgress(0);
+  setStatus("Starte …");
+  try {
+    const job = await api("api/flash", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        port,
+        baud: +$("#baud").value,
+        erase: $("#erase").checked,
+        files,
+      }),
+    });
+    track(job.id);
+  } catch (e) {
+    setBusy(false);
+    setStatus(e.message, "err");
+  }
+}
+
+$("#refresh").addEventListener("click", loadPorts);
+$("#detect").addEventListener("click", detectChip);
+$("#flash").addEventListener("click", flash);
+$("#pick").addEventListener("click", () => $("#file").click());
+$("#file").addEventListener("change", async e => {
+  await upload(e.target.files);
+  e.target.value = "";
+});
+const drop = $("#drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.add("over");
+}));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => {
+  e.preventDefault(); drop.classList.remove("over");
+}));
+drop.addEventListener("drop", e => upload(e.dataTransfer.files));
+
+loadPorts();
+loadFw();
+</script>
+</body>
+</html>
